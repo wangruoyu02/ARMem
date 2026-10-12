@@ -1,0 +1,10 @@
+{
+  "WAN_1_3B_PATH": "models/Wan2.1-T2V-1.3B",
+  "TEACHER_MODEL_PATH": "models/Wan2.1-T2V-14B",
+  "ODE_INIT_CKPT": "checkpoints/ode_init.pt",
+  "STAGE1_CKPT": "checkpoints/stage1/checkpoint_000600.pt",
+  "STAGE2_CKPT": "checkpoints/stage2/checkpoint_001000.pt",
+  "TRAIN_PROMPTS": "data/train_prompts.txt",
+  "TEST_PROMPTS": "data/MovieGenVideoBench_extended.txt",
+  "READOUT_DATA_PATH": "data/readout_cache"
+}

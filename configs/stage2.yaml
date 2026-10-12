@@ -1,0 +1,146 @@
+# ARMem Stage 2: serialized long-horizon SGF DMD (v916 checkpoint contract).
+trainer: memory_score_distillation
+distribution_loss: dmd
+causal: true
+i2v: false
+memory_enabled: true
+generator_model_path: ${oc.env:WAN_1_3B_PATH,models/Wan2.1-T2V-1.3B}
+fake_model_path: ${generator_model_path}
+real_model_path: ${oc.env:TEACHER_MODEL_PATH,models/Wan2.1-T2V-14B}
+shared_model_path: ${generator_model_path}
+real_name: Wan2.1-T2V-14B
+fake_name: Wan2.1-T2V-1.3B
+model_kwargs:
+  model_name: Wan2.1-T2V-1.3B
+  timestep_shift: 5.0
+  local_attn_size: 9  # recent6 + current3, sink separate
+  sink_size: 3       # keep short v2 topology, no 3 -> 1 migration
+
+# Same source FILE, but EMA generator is not distribution-matched to its online critic.
+# Warm up the inherited critic; runtime retains v2 clean-block bootstrap.
+generator_ckpt: ${oc.env:GENERATOR_CKPT,checkpoints/stage1/checkpoint_000600.pt}
+generator_weights: ${oc.env:GENERATOR_WEIGHTS,ema}
+critic_ckpt: ${oc.env:CRITIC_CKPT,${generator_ckpt}}
+critic_init: ${oc.env:CRITIC_INIT,paired}  # paired | base (explicit, never a fallback)
+require_critic_ckpt: ${oc.decode:${oc.env:REQUIRE_CRITIC_CKPT,true}}
+allow_v1_bootstrap_migration: ${oc.decode:${oc.env:ALLOW_V1_BOOTSTRAP_MIGRATION,true}}
+parent_sink_size: 3
+parent_local_attn_size: 9
+
+image_or_video_shape: [1, 21, 16, 60, 104]
+num_training_frames: 21
+num_frame_per_block: 3
+independent_first_frame: false
+clean_first_block_memory_bootstrap: true
+same_step_across_blocks: true
+grad_mode: self_gradient_forcing
+per_rank_exit_step: false
+self_gradient_forcing_match_context: true
+self_gradient_forcing_cache_mode: exit
+sgf_replay_mode: full
+sgf_truncate_blocks: 0
+context_noise: 0
+last_step_only: false
+relative_rope_horizon_frames: 21
+
+# Shared timeline; first21 new, later3 overlap+18 new. End-aware21 advance
+# prevents a tiny final tail. Scores always see21 latents (~5s).
+# Origin: all21 T2V latents supervised. Mature21-new segments mask3 bridge
+# latents; regular18-new segments mask only detached score overlap.
+long_training_mode: serialized_stateful_episode_sgf_dmd
+stream_state_ownership: shared_same_segment
+stream_cache_state: detached_boundary_sgf_replay_kv
+stream_state_cpu_offload: true
+sgf_saved_tensors_cpu_offload: ${oc.decode:${oc.env:SAVED_TENSORS_CPU_OFFLOAD,true}}
+sgf_saved_tensors_pin_memory: ${oc.decode:${oc.env:SAVED_TENSORS_PIN_MEMORY,false}}
+stream_total_latent_frames: 240
+stream_first_segment_latent_frames: 21
+stream_new_latent_choices: [18, 21]
+stream_new_latent_weights: [1.0, 0.0]
+stream_min_new_latent_frames: 18
+stream_score_overlap_frames: 3
+stream_supervised_new_latent_frames: 18  # mature segments; origin uses21
+stream_teacher_max_latent_frames: 21
+
+num_memory_tokens: 16
+memory_dim: 512
+memory_lora_rank: 32
+memory_lora_alpha: 32.0
+memory_lora_dropout: 0.0
+# Disabled by default: full training does NOT add another adapter set.
+long_lora:
+  enabled: ${oc.decode:${oc.env:LONG_LORA_ENABLED,false}}
+  rank: 256
+  alpha: 256.0
+  dropout: 0.0
+  generator_lr: 1.0e-05
+  critic_lr: 2.0e-06
+
+denoising_step_list: [1000, 750, 500, 250]
+denoising_step_list_first_chunk: null
+warp_denoising_step: true
+num_train_timestep: 1000
+timestep_shift: 5.0
+score_timestep_shift: 8.0  # preserve short-stage real/fake conversion
+ts_schedule: false
+ts_schedule_max: false
+min_score_timestep: 0
+real_guidance_scale: 3.0
+fake_guidance_scale: 0.0
+denoising_loss_type: flow
+negative_prompt: '色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走'
+
+readout_enabled: false
+readout_data_path: ''
+readout_update_probability: 0.0
+first_frame_conditioning_p: 0.0
+
+# Full generator backbone + inherited READ/WRITE/memory; full 1.3B critic.
+# Conservative continuation relative to short2e-6 /1e-5 /4e-7.
+train_mode: ${oc.env:TRAIN_MODE,full}
+mixed_precision: true
+gradient_checkpointing: true
+batch_size: 1
+gradient_accumulation_steps: 1
+lr: 5.0e-07
+base_lr: 5.0e-07
+lora_lr: 5.0e-06
+memory_lr: 5.0e-06
+critic_lr: 2.0e-07
+beta1: 0.0
+beta2: 0.999
+beta1_critic: 0.0
+beta2_critic: 0.999
+weight_decay: 0.01
+max_grad_norm_generator: 1.0
+max_grad_norm_critic: 1.0
+dfake_gen_update_ratio: 5
+long_critic_warmup_steps: ${oc.decode:${oc.env:LONG_CRITIC_WARMUP_STEPS,100}}
+long_critic_warmup_lr: ${oc.decode:${oc.env:LONG_CRITIC_WARMUP_LR,0.0}}  # 0: inherit critic_lr
+critic_warmup_steps: 0
+max_steps: ${oc.decode:${oc.env:MAX_STEPS,2000}}
+
+data_path: ${oc.env:DATA_PATH,data/train_prompts.txt}
+num_workers: 4
+model_init_seed: 42
+seed: 42
+sharding_strategy: hybrid_full
+generator_fsdp_wrap_strategy: transformer
+real_score_fsdp_wrap_strategy: transformer
+fake_score_fsdp_wrap_strategy: transformer
+text_encoder_fsdp_wrap_strategy: size
+text_encoder_cpu_offload: false
+load_vae: true
+output_path: ${oc.env:LOGDIR,outputs/stage2}
+log_iters: 20
+save_iters: 100
+save_critic: false
+critic_save_start_step: 0
+no_save: false
+gc_interval: 100
+# New long-stage EMA, initialized from the loaded generator, not old EMA history.
+ema_weight: ${oc.decode:${oc.env:EMA_WEIGHT,0.99}}
+ema_start_step: ${oc.decode:${oc.env:EMA_START_STEP,0}}
+disable_wandb: true
+no_visualize: true
+load_raw_video: false
