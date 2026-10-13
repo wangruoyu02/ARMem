@@ -1,0 +1,36 @@
+ARMem
+
+This distribution contains code derived from the causalwan training packages
+readout_v011_critic_readout and readout_long_v008_v916. Their upstream code
+includes Self Forcing, Wan2.1, and CausVid. The Apache License 2.0 text shipped
+with the source package is reproduced in LICENSE.
+
+Self Forcing
+https://github.com/guandeh17/Self-Forcing
+Authors credited by its upstream README: Xun Huang, Zhengqi Li, Guande He,
+Mingyuan Zhou, and Eli Shechtman.
+
+Causal Forcing
+https://github.com/thu-ml/Causal-Forcing
+
+Self Gradient Forcing
+https://github.com/zhuang2002/Self_Gradient_Forcing
+
+Wan2.1
+https://github.com/Wan-Video/Wan2.1
+Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
+Original copyright notices are retained in the corresponding source files.
+
+CausVid
+https://github.com/tianweiy/CausVid
+The source-package README credits the CausVid implementation by Tianwei Yin.
+
+ARMem-specific modifications include recurrent memory and readout training,
+long-horizon continuation, shared-code organization, portable entry points,
+and inference/release utilities. Source files retain upstream attribution.
+
+This notice describes source-code provenance. MovieGen prompt lists in prompts/
+are copied unchanged from the Self Forcing prompt directory:
+https://github.com/guandeh17/Self-Forcing/tree/main/prompts
+The prompt datasets retain their respective upstream terms and attribution.
+Model weights, training prompts, videos, and readout caches are not included.

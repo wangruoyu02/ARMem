@@ -6,11 +6,40 @@ import gc
 import hashlib
 import json
 import os
+import time
+from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path
 
 from omegaconf import OmegaConf
 
-from runtime import common_parser, inspect_checkpoint, load_config, preflight
+from runtime import common_parser, inspect_checkpoint, load_config, read_prompts
+
+
+@contextmanager
+def timed_phase(timings, name, device):
+    """Measure completed GPU work rather than just asynchronous kernel launches."""
+    import torch
+
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        timings[name] = time.perf_counter() - started
+
+
+def initialize_inference_device(torch, dist):
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    torch.cuda.set_device(local_rank)
+    device = torch.device("cuda", local_rank)
+    # torchrun also sets LOCAL_RANK for one GPU; that case needs no collectives.
+    if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+        dist.init_process_group("nccl", device_id=device)
+    return device
 
 
 def prompt_indices(length: int, start: int, count: int, rank: int, world: int) -> range:
@@ -23,14 +52,28 @@ def prompt_indices(length: int, start: int, count: int, rank: int, world: int) -
 
 
 def align_state_dict(state, target_keys):
+    """Accept exact wrapper or bare-model state dictionaries, never partial matches."""
     target = set(target_keys)
-    if target.intersection(state):
+    if target == set(state):
         return state
-    prefixed = {f"model.{key}": value for key, value in state.items()}
-    return prefixed if target.intersection(prefixed) else state
+    prefixed = OrderedDict((f"model.{key}", value) for key, value in state.items())
+    if target == set(prefixed):
+        metadata = getattr(state, "_metadata", None)
+        if metadata is not None:
+            prefixed._metadata = {
+                f"model.{key}" if key else "model": value for key, value in metadata.items()
+            }
+        return prefixed
+    closest = prefixed if len(target.intersection(prefixed)) > len(target.intersection(state)) else state
+    missing, unexpected = sorted(target - set(closest)), sorted(set(closest) - target)
+    raise ValueError(
+        f"Checkpoint keys do not match the generator: {len(missing)} missing "
+        f"(examples: {missing[:5]}), {len(unexpected)} unexpected (examples: {unexpected[:5]})"
+    )
 
 
 def main() -> None:
+    startup_started = time.perf_counter()
     parser = common_parser(__doc__)
     parser.add_argument("--num-latent-frames", type=int, default=240)
     parser.add_argument("--num-prompts", type=int, default=1)
@@ -38,35 +81,38 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--vae-decode-chunk-size", type=int, default=6)
     parser.add_argument("--skip-existing", action="store_true")
+    parser.add_argument("--keep-text-encoder-on-gpu", action="store_true")
     args = parser.parse_args()
     config = load_config(args)
     if args.num_latent_frames <= 0 or args.num_latent_frames % int(config.num_frame_per_block):
         raise ValueError("Latent frame count must be a positive multiple of the block size")
     if args.vae_decode_chunk_size <= 0:
         raise ValueError("VAE decode chunk size must be positive")
-    count = preflight(config, inference=True, require_cuda=not args.check_only)
-    prompt_indices(count, args.start_index, args.num_prompts, 0, 1)
-    if args.check_only:
-        if args.inspect_checkpoint:
-            inspect_checkpoint(config, inference=True)
-        return
+    prompts = read_prompts(config.data_path)
+    prompt_indices(len(prompts), args.start_index, args.num_prompts, 0, 1)
 
     import torch
     import torch.distributed as dist
     from tqdm import tqdm
     from pipeline.memory_causal_inference import MemoryCausalInferencePipeline
-    from utils.checkpoint import resolve_checkpoint_path
-    from utils.dataset import TextDataset
-    from utils.misc import set_seed
+    from common.utils.checkpoint import resolve_checkpoint_path
+    from common.utils.misc import set_seed
+    from common.wan.attention import FLASH_ATTN_2_AVAILABLE, FLASH_ATTN_3_AVAILABLE
     from utils.video_io import write_latents_mp4_atomic
 
-    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
-    torch.cuda.set_device(local_rank)
-    device = torch.device("cuda", local_rank)
-    if "LOCAL_RANK" in os.environ:
-        dist.init_process_group("nccl")
+    device = initialize_inference_device(torch, dist)
     rank = dist.get_rank() if dist.is_initialized() else 0
     world = dist.get_world_size() if dist.is_initialized() else 1
+    hardware = {
+        "gpu": torch.cuda.get_device_name(device),
+        "gpu_memory_gib": torch.cuda.get_device_properties(device).total_memory / 1024**3,
+        "torch": str(torch.__version__), "cuda": torch.version.cuda,
+        "attention_backend": "flash_attn_3" if FLASH_ATTN_3_AVAILABLE else (
+            "flash_attn_2" if FLASH_ATTN_2_AVAILABLE else "torch_sdpa"),
+        "dtype": "bfloat16", "rank": rank,
+    }
+    print(f"GPU: {hardware['gpu']}; attention: {hardware['attention_backend']}; "
+          f"PyTorch: {hardware['torch']}; CUDA: {hardware['cuda']}", flush=True)
     try:
         checkpoint, state, info = inspect_checkpoint(config, inference=True)
         output = Path(config.output_path)
@@ -99,7 +145,7 @@ def main() -> None:
                 with config_path.open("x", encoding="utf-8") as handle:
                     handle.write(OmegaConf.to_yaml(config, resolve=True))
         if dist.is_initialized():
-            dist.barrier()
+            dist.barrier(device_ids=[device.index])
 
         set_seed(args.seed)
         pipeline = MemoryCausalInferencePipeline(config, device=device)
@@ -107,11 +153,15 @@ def main() -> None:
         pipeline.generator.load_state_dict(state, strict=True)
         del checkpoint, state
         gc.collect()
-        pipeline = pipeline.to(device=device, dtype=torch.bfloat16).eval()
-        dataset = TextDataset(config.data_path)
-        indices = prompt_indices(len(dataset), args.start_index, args.num_prompts, rank, world)
+        pipeline = pipeline.to(dtype=torch.bfloat16).eval()
+        pipeline.generator.to(device=device)
+        pipeline.vae.to(device=device)
+        torch.cuda.synchronize(device)
+        startup_seconds = time.perf_counter() - startup_started
+        print(f"Model ready: startup {startup_seconds:.2f}s (excluded from per-video timings)", flush=True)
+        indices = prompt_indices(len(prompts), args.start_index, args.num_prompts, rank, world)
         channels, height, width = map(int, config.image_or_video_shape[2:])
-        with torch.no_grad():
+        with torch.inference_mode():
             for index in tqdm(indices, disable=rank != 0):
                 path = output / f"sample_{index:05d}.mp4"
                 if path.exists():
@@ -122,20 +172,52 @@ def main() -> None:
                 with lock.open("x", encoding="utf-8") as handle:
                     handle.write(f"rank={rank}\n")
                 try:
-                    set_seed(args.seed + index)
-                    noise = torch.randn(
-                        1, args.num_latent_frames, channels, height, width,
-                        device=device, dtype=torch.bfloat16)
-                    latents = pipeline.inference(
-                        noise, [dataset[index]["prompts"]], return_latents=True, decode_output=False)
-                    torch.cuda.empty_cache()
-                    frames = write_latents_mp4_atomic(
-                        path, latents, pipeline.vae, fps=16,
-                        latent_chunk_size=args.vae_decode_chunk_size)
+                    timings = {}
+                    torch.cuda.reset_peak_memory_stats(device)
+                    total_started = time.perf_counter()
+                    with timed_phase(timings, "text_seconds", device):
+                        pipeline.text_encoder.to(device=device)
+                        conditional = pipeline.encode_prompts([prompts[index]])
+                        if not args.keep_text_encoder_on_gpu:
+                            pipeline.text_encoder.to(device="cpu")
+                            torch.cuda.empty_cache()
+                    with timed_phase(timings, "denoise_seconds", device):
+                        set_seed(args.seed + index)
+                        noise = torch.randn(
+                            1, args.num_latent_frames, channels, height, width,
+                            device=device, dtype=torch.bfloat16)
+                        latents = pipeline.inference(
+                            noise, conditional_dict=conditional, return_latents=True, decode_output=False)
+                    with timed_phase(timings, "decode_and_write_seconds", device):
+                        torch.cuda.empty_cache()
+                        frames = write_latents_mp4_atomic(
+                            path, latents, pipeline.vae, fps=16,
+                            latent_chunk_size=args.vae_decode_chunk_size, timings=timings)
+                    timings["total_seconds"] = time.perf_counter() - total_started
                     if frames != 4 * args.num_latent_frames - 3:
                         raise RuntimeError(f"Unexpected decoded frame count {frames}: {path}")
+                    performance = {
+                        **hardware, **timings, "startup_seconds": startup_seconds,
+                        "frames": frames, "num_latent_frames": args.num_latent_frames,
+                        "seed": args.seed + index, "generator_weights": info.source_key,
+                        "denoising_steps": len(pipeline.steps),
+                        "end_to_end_fps": frames / timings["total_seconds"],
+                        "denoise_fps": frames / timings["denoise_seconds"],
+                        "peak_gpu_memory_gib": torch.cuda.max_memory_allocated(device) / 1024**3,
+                    }
+                    path.with_suffix(".timings.json").write_text(
+                        json.dumps(performance, indent=2, ensure_ascii=False), encoding="utf-8")
                     print(f"Saved {path} ({frames} frames, seed={args.seed + index})", flush=True)
-                    del noise, latents
+                    print(
+                        f"Timing: text={timings['text_seconds']:.2f}s, "
+                        f"denoise={timings['denoise_seconds']:.2f}s, "
+                        f"VAE={timings['vae_decode_seconds']:.2f}s, "
+                        f"pixel transfer={timings['pixel_transfer_seconds']:.2f}s, "
+                        f"video write={timings['video_write_seconds']:.2f}s; "
+                        f"total={timings['total_seconds']:.2f}s, "
+                        f"{performance['end_to_end_fps']:.2f} FPS "
+                        f"(denoise only: {performance['denoise_fps']:.2f} FPS)", flush=True)
+                    del noise, latents, conditional
                     torch.cuda.empty_cache()
                 finally:
                     lock.unlink(missing_ok=True)

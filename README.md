@@ -1,148 +1,79 @@
-# ARMem Wan
+<h1 align="center">ARMEM: AUTOREGRESSIVE LATENT MEMORY FOR<br>STREAMING VIDEO GENERATION</h1>
 
-Two-stage recurrent-memory autoregressive video diffusion training and inference with Wan2.1.
+<p align="center"><strong>Paper</strong> · <strong>Website</strong> · <strong>Models</strong></p>
 
-- **Stage 1:** short-horizon SGF-DMD plus independent paired memory readout, initialized from `ode_init.pt`.
-- **Stage 2:** serialized long-horizon SGF-DMD, initialized from a Stage 1 checkpoint. The default recipe loads the EMA generator and the **online critic from the same file**, then warms up the critic for 100 steps.
-- **Inference:** Stage 2 clean-first-block memory bootstrap, four denoising steps, cached VAE decoding and deterministic prompt sharding.
-
-The two implementations remain isolated under `stages/stage1` and `stages/stage2`. Their memory bootstrap and rollout semantics differ; they must not be imported together in one Python process. `armem.py` starts a fresh process with the appropriate stage on `PYTHONPATH`. No original causalwan checkout is required at runtime.
-
-## Environment
-
-Python 3.10+ and Linux are required. Training and generation require CUDA, NCCL, BF16-capable GPUs and compatible FlashAttention. CPU checks are not GPU training/inference validation.
-
-The local environment used for CPU verification has Python 3.10.21, PyTorch 2.8.0+cu128, torchvision 0.23.0+cu128, Triton 3.4.0 and flash-attn 2.8.2. This is a reference binary stack, not a claim of successful GPU execution on this host.
-
-Example for a CUDA 12.8 environment, after selecting the correct GPU driver/toolkit:
+## Installation
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
-python -m pip install -r requirements-dev.txt
-python -m pip install ninja psutil setuptools wheel
-python -m pip install flash-attn==2.8.2 --no-build-isolation
-export PYTHON_BIN="$PWD/.venv/bin/python"
+conda create -n armem python=3.10 -y
+conda activate armem
+pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+pip install -r requirements.txt
+pip install ninja psutil
+pip install flash-attn==2.8.3 --no-build-isolation
 ```
 
-Alternatively set `PYTHON_BIN` to an existing compatible environment. Scripts default to `python3`. No installation script modifies an existing shared environment automatically.
+The commands above use CUDA 12.8. Run the following commands from the repository root.
 
-## Resource paths
+## Inference
 
-Copy `configs/paths.example.json` to `.local/paths.json` and fill in your paths. Relative paths resolve against this repository, not the current shell directory. On the original machine `.local/paths.json` is already populated with the requested resources:
-
-| Resource | Local selection |
-| --- | --- |
-| Stage 1 initialization | Self-Forcing `ode_init.pt` |
-| Stage 2 initialization | `stage1/wan_readout_ode_2k_exp02/checkpoint_000600.pt` |
-| Final inference | `stage2/wan_v916_online1000_2k_exp03/checkpoint_001000.pt` |
-| Evaluation prompts | `MovieGenVideoBench_extended.txt` (1003 nonempty lines) |
-
-The profile also supplies Wan1.3B, Wan14B, training prompts and the existing readout cache. Explicit CLI paths override environment values; environment values override the profile. `--paths configs/paths.example.json` ignores the local profile. `--set KEY=VALUE` applies final YAML overrides.
-
-The Wan1.3B directory must include diffusion weights and `config.json`, `models_t5_umt5-xxl-enc-bf16.pth`, `Wan2.1_VAE.pth`, and `google/umt5-xxl/`. Training also needs the Wan14B teacher. Inference does not load the teacher or critic.
-
-Model weights, data and profiles are not published by this repository. `.local/`, `.cache/`, `outputs/`, `data/`, `models/` and `checkpoints/` are ignored by Git. Resource files are read-only inputs. All run outputs and caches are rooted inside this repository.
-
-## Check before running
+Download the Wan base model and ARMem checkpoint:
 
 ```bash
-bash scripts/check.sh
-bash scripts/test.sh
-bash scripts/train_stage1.sh --dry-run
-bash scripts/train_stage2.sh --dry-run
-bash scripts/test_moviegen.sh --dry-run
+hf download Wan-AI/Wan2.1-T2V-1.3B --local-dir models/Wan2.1-T2V-1.3B
+hf download wry43/ARMem armem_stage2.pt --local-dir checkpoints
+
+bash scripts/infer.sh \
+  --checkpoint checkpoints/armem_stage2.pt \
+  --prompts prompts/MovieGenVideoBench_extended.txt \
+  --num-latent-frames 240 --num-prompts 1 \
+  --output outputs/demo
 ```
 
-`check.sh` checks imports, resources, configuration, one real readout-cache sample, checkpoint key selection and the final generation contract. It uses safe CPU checkpoint loading and does not allocate a full Wan model. `test.sh` runs the two stage suites in separate processes and then the launcher suite.
+Inference uses **EMA weights by default**. Use 21 / 120 / 240 latent frames for approximately 5 / 30 / 60 seconds at 832×480 and 16 fps. Set `--num-prompts 0` to process all prompts, or `--nproc-per-node 8` to distribute prompts across eight GPUs.
 
-## Train
+Each video includes a `.timings.json` file with text encoding, generation, VAE decoding, saving time, and GPU memory usage.
 
-Single node, eight GPUs (the launcher default):
+The MovieGen prompt lists in `prompts/` are copied from [Self Forcing](https://github.com/guandeh17/Self-Forcing/tree/main/prompts).
+
+## Training
+
+Download the 14B teacher, SF ODE initialization, and SF's [filtered, extended VidProM prompts](https://huggingface.co/gdhe17/Self-Forcing/blob/main/vidprom_filtered_extended.txt):
 
 ```bash
-bash scripts/train_stage1.sh --output outputs/stage1_run01
-bash scripts/train_stage2.sh --output outputs/stage2_run01
+hf download Wan-AI/Wan2.1-T2V-14B --local-dir models/Wan2.1-T2V-14B
+hf download gdhe17/Self-Forcing checkpoints/ode_init.pt --local-dir .
+hf download gdhe17/Self-Forcing vidprom_filtered_extended.txt --local-dir prompts
 ```
 
-Stage 2 uses the **specified downloaded 600-step checkpoint by default**; it does not silently switch to the latest Stage 1 training output. To use a newly trained checkpoint:
+Stage 1 also accepts compatible **chunk-wise** [Causal Forcing ODE/CD checkpoints](https://huggingface.co/zhuhz22/Causal-Forcing/tree/main/chunkwise) (`causal_ode.pt` / `causal_cd.pt`) through `--checkpoint`. The recipe below uses **SF ODE** initialization.
+
+Prepare the Stage 1 Wan-VAE readout cache in `data/readout_cache/`; see [data preparation](docs/readout_preparation.md). The Wan 1.3B base model from the inference section is also required for training.
+
+The training recipe uses **2 nodes × 8 GPUs (16 GPUs total)**. Run each stage on both nodes with the same `MASTER_ADDR` and `MASTER_PORT`, setting `NODE_RANK` to 0 and 1 respectively. Make the model and data paths available on both nodes.
 
 ```bash
-bash scripts/train_stage2.sh --checkpoint outputs/stage1_run01/checkpoint_000600/model.pt --output outputs/stage2_from_local
+export MASTER_ADDR="<node-0-ip>"
+export MASTER_PORT=29500
+export NODE_RANK=0  # Use 1 on the second node.
+
+# Stage 1: short-horizon training with paired memory readout.
+bash scripts/train_stage1.sh \
+  --checkpoint checkpoints/ode_init.pt \
+  --prompts prompts/vidprom_filtered_extended.txt \
+  --output outputs/stage1
+
+# Stage 2: long-horizon training from a Stage 1 checkpoint.
+bash scripts/train_stage2.sh \
+  --checkpoint outputs/stage1/checkpoint_000600/model.pt \
+  --prompts prompts/vidprom_filtered_extended.txt \
+  --output outputs/stage2
 ```
 
-For two nodes with eight GPUs each, run the same command on both nodes with a different `NODE_RANK`. Use the same output path, config, weights and rendezvous settings. The master address must be reachable between those nodes:
+The launchers default to `--nnodes 2 --nproc-per-node 8`. Stage 2 loads the Stage 1 EMA generator and online critic from the same file. Shared settings are in `configs/default.yaml`; stage overrides are in `configs/stage1.yaml` and `configs/stage2.yaml`. Use `--set KEY=VALUE` to override a setting.
 
-```bash
-NNODES=2 NODE_RANK=0 MASTER_ADDR=<node-0-address> MASTER_PORT=29500 bash scripts/train_stage1.sh --output outputs/stage1_2x8_run01
-NNODES=2 NODE_RANK=1 MASTER_ADDR=<node-0-address> MASTER_PORT=29500 bash scripts/train_stage1.sh --output outputs/stage1_2x8_run01
-```
+## Acknowledgements
 
-Replace `train_stage1.sh` with `train_stage2.sh` for the long stage. Fabric-specific variables such as `NCCL_SOCKET_IFNAME`, `GLOO_SOCKET_IFNAME` and `NCCL_IB_GID_INDEX` are deliberately not hardcoded. Set them for your cluster if needed.
+This codebase is built on top of the open-source implementation of [Self Forcing](https://github.com/guandeh17/Self-Forcing), [Causal Forcing](https://github.com/thu-ml/Causal-Forcing), and [Self Gradient Forcing](https://github.com/zhuang2002/Self_Gradient_Forcing). We thank the authors for sharing their code and models.
 
-A one-update GPU smoke test (still loads the full 14B teacher and both 1.3B models):
-
-```bash
-bash scripts/train_stage1.sh --max-steps 1 --no-save --output outputs/smoke_stage1
-bash scripts/train_stage2.sh --max-steps 1 --no-save --set long_critic_warmup_steps=0 --output outputs/smoke_stage2
-```
-
-Reducing the number of processes does not make the models small. No single-GPU training memory guarantee is provided. Stage 1 readout remains enabled by default; do not disable it when claiming to reproduce that recipe. Both stages normally run 2000 steps and save every 100. Stage 2 uses a 240-latent episode, fixed 21-latent score windows, gradient accumulation 1 and no additional wide long-LoRA by default.
-
-Stage 1 saves online generator, EMA and critic. Stage 2 saves online generator and EMA but **not a complete optimizer/critic/stream-state resume checkpoint**. The launcher refuses to reuse a training directory containing `run_config.yaml`; choose a new output directory. WandB is disabled by default; if enabled, provide credentials through the environment only.
-
-## Inference / MovieGen test
-
-First test one short video:
-
-```bash
-bash scripts/test_moviegen.sh --num-latent-frames 21 --num-prompts 1 --output outputs/moviegen_smoke
-```
-
-Then test the actual long-video setting (one prompt by default):
-
-```bash
-bash scripts/test_moviegen.sh --output outputs/moviegen_60s
-```
-
-Evaluate all prompts with eight independent GPU workers:
-
-```bash
-bash scripts/test_moviegen.sh --num-prompts 0 --nproc-per-node 8 --output outputs/moviegen_all_60s
-```
-
-Useful options:
-
-- `--start-index 8 --num-prompts 4`: evaluate filtered prompt indices 8–11.
-- `--generator-weights online`: test the online generator instead of the default EMA. Select a separate output directory for comparison. Missing EMA is an error, never an implicit fallback.
-- `--checkpoint PATH --prompts PATH`: select another checkpoint or UTF-8 prompt list.
-- `--skip-existing`: skip completed nonempty MP4 files from the same run. A stale `.lock` after a force-killed process needs manual inspection before retrying.
-- `--seed 0`: sample index `i` uses seed `seed+i`, independent of rank count.
-- `--vae-decode-chunk-size 6`: controls cached decoding memory; it does not change the video length.
-
-Outputs are `sample_00000.mp4`, etc., with `run.json` and `inference_config.yaml`. A mismatched run or existing video is rejected rather than silently overwritten. Each distributed worker holds a complete inference model; inference is prompt parallelism, not model sharding.
-
-| Latent frames | Pixel frames | Duration at 16 fps |
-| ---: | ---: | ---: |
-| 21 | 81 | 5.06 s |
-| 120 | 477 | 29.81 s |
-| 240 | 957 | 59.81 s |
-
-Latent frame counts must be positive multiples of 3. Resolution is 832×480. Prompts are one per nonempty line; there is no automatic prompt expansion.
-
-## Readout data and release scope
-
-Stage 1 consumes existing Wan-VAE readout `.pt` caches, not raw videos. `first_frame_latent` and target latents have layout `[16,1,H,W]`; required metadata includes the Wan schema/vae family, `latent_layout=C,F,H,W`, spatial stride 8, patch size `[1,2,2]` and pixel alignment 16. Target regions are `person` and `head`, with three probes by default. LTX 128-channel caches are incompatible. The exact executable schema is in `stages/stage1/utils/dataset.py` and its tests.
-
-The external ConsisID raw-video preprocessing pipeline is **not included or claimed as independently reproducible**. Supply a compatible existing cache for the full Stage 1 recipe. Dataset, benchmark and model redistribution rights must be reviewed separately before publication.
-
-## Validation status
-
-On the preparation host: 41 Stage 1 CPU tests, 52 Stage 2 CPU tests and 22 launcher/video-output tests passed (115 distinct tests). The MP4 test checks a tiny synthetic frame sequence with real FFmpeg encoding and readback; it is not Wan generation. All three checkpoint preflights and the readout sample check passed. The final EMA contains 1312 generator tensors; the Stage 1 handoff includes a critic. PyTorch's asynchronous compiler emitted an exit-time worker timeout during one CPU test run, despite a successful test exit. After limiting test compiler workers, the final 26-test targeted run (22 root tests plus four cached-VAE tests) passed without that warning.
-
-**No GPU is visible on this host (`torch.cuda.is_available() == False`). Actual GPU training, video generation, peak memory and visual quality are not validated.** Run the smoke commands above on a GPU node before a full benchmark.
-
-## License / attribution
-
-See `LICENSE` and `NOTICE`. Source-package Apache-2.0 licensing and original copyright comments are retained. The implementation builds on Self Forcing, Wan2.1 and CausVid. Historical checkpoint experiment identifiers remain unchanged to preserve compatibility. No weights, prompts, videos or caches are bundled.
+See [LICENSE](LICENSE), [NOTICE](NOTICE), and [prompt sources](prompts/SOURCES.md).

@@ -2,6 +2,7 @@
 import math
 
 import torch
+import safetensors.torch  # Diffusers 0.31 accesses this submodule when saving/loading.
 import torch.nn as nn
 from diffusers.configuration_utils import ConfigMixin, register_to_config
 from diffusers.models.modeling_utils import ModelMixin

@@ -19,3 +19,5 @@ wandb/
 *.safetensors
 *.mp4
 *.log
+prompts/vidprom_filtered_extended.txt
+prompts/.cache/

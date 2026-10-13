@@ -15,22 +15,22 @@ from omegaconf import OmegaConf
 from torch.utils.data import DataLoader, DistributedSampler
 
 from model import DMD
-from utils.checkpoint import (
+from common.utils.checkpoint import (
     extract_generator_state_dict,
     load_checkpoint,
     normalize_state_dict_keys,
 )
 from utils.dataset import TextDataset
-from utils.distributed import EMA_FSDP, fsdp_state_dict, fsdp_wrap, launch_distributed_job
+from common.utils.distributed import EMA_FSDP, fsdp_state_dict, fsdp_wrap, launch_distributed_job
 from utils.long_lora import inject_long_lora, is_long_lora_parameter
-from utils.misc import set_seed
+from common.utils.misc import set_seed
 from wan.modules.causal_model import CausalWanAttentionBlock
-from wan.modules.memory import (
+from common.wan.memory import (
     is_memory_structure_name,
     is_read_parameter_name,
     is_write_parameter_name,
 )
-from wan.modules.model import WanAttentionBlock
+from common.wan.model import WanAttentionBlock
 
 
 def _cycle(loader: DataLoader):

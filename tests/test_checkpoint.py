@@ -3,7 +3,7 @@ from collections import OrderedDict
 import pytest
 import torch
 
-from utils.checkpoint import (
+from common.utils.checkpoint import (
     classify_checkpoint,
     extract_generator_state_dict,
     load_generator_state_dict,

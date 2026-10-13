@@ -7,7 +7,7 @@ from pathlib import Path
 
 from omegaconf import OmegaConf
 
-from runtime import common_parser, inspect_checkpoint, load_config, preflight
+from runtime import common_parser, load_config
 
 
 def main() -> None:
@@ -16,14 +16,7 @@ def main() -> None:
     args = parser.parse_args()
     config = load_config(args)
     config.no_save = bool(config.get("no_save", False) or args.no_save)
-    preflight(config, require_cuda=not args.check_only)
-    if args.inspect_checkpoint:
-        inspect_checkpoint(config)
-    if args.check_only:
-        return
-
     import torch.distributed as dist
-    import wandb
     from trainer.memory_distillation import Trainer
 
     if int(os.environ.get("RANK", "0")) == 0:
@@ -34,7 +27,6 @@ def main() -> None:
     try:
         Trainer(config).train()
     finally:
-        wandb.finish()
         if dist.is_initialized():
             dist.destroy_process_group()
 

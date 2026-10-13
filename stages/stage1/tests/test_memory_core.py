@@ -2,7 +2,7 @@ import torch
 
 from pipeline.memory_self_gradient_forcing import MemorySelfGradientForcingTrainingPipeline
 from wan.modules.causal_model import CausalWanAttentionBlock, CausalWanSelfAttention
-from wan.modules.memory import MemoryConfig, WanMemoryInterface
+from common.wan.memory import MemoryConfig, WanMemoryInterface
 
 
 def _attention(local=9, sink=3):

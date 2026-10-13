@@ -15,9 +15,13 @@ class TinyVAE:
         yield torch.zeros(1, frames, 3, 16, 16)
 
 
-def test_real_mp4_writer_roundtrip(tmp_path):
+@pytest.mark.parametrize("record_timings", [False, True])
+def test_real_mp4_writer_roundtrip(tmp_path, record_timings):
     path = tmp_path / "sample.mp4"
-    count = write_latents_mp4_atomic(path, torch.zeros(1, 3, 16, 2, 2), TinyVAE())
+    timings = {} if record_timings else None
+    count = write_latents_mp4_atomic(
+        path, torch.zeros(1, 3, 16, 2, 2), TinyVAE(), timings=timings
+    )
     assert count == 9
     reader = imageio.get_reader(path)
     try:
@@ -26,6 +30,57 @@ def test_real_mp4_writer_roundtrip(tmp_path):
     finally:
         reader.close()
     assert not path.with_name("sample.tmp.mp4").exists()
+    if record_timings:
+        assert set(timings) == {
+            "vae_decode_seconds", "pixel_transfer_seconds", "video_write_seconds"
+        }
+        assert all(seconds >= 0 for seconds in timings.values())
+
+
+@pytest.mark.parametrize("failure", ["append", "close"])
+def test_video_writer_failure_closes_decoder_and_removes_partial_file(
+    tmp_path, monkeypatch, failure
+):
+    class TracingVAE(TinyVAE):
+        closed = False
+
+        def iter_decode_to_pixel_chunks(self, latents, *, latent_chunk_size):
+            try:
+                yield from super().iter_decode_to_pixel_chunks(
+                    latents, latent_chunk_size=latent_chunk_size
+                )
+            finally:
+                self.closed = True
+
+    class FailingWriter:
+        closed = False
+
+        def append_data(self, _frame):
+            if failure == "append":
+                raise RuntimeError("encoder failed")
+
+        def close(self):
+            self.closed = True
+            if failure == "close":
+                raise RuntimeError("encoder failed")
+
+    path = tmp_path / "sample.mp4"
+    temporary = tmp_path / "sample.tmp.mp4"
+    writer = FailingWriter()
+    vae = TracingVAE()
+
+    def get_writer(filename, **_kwargs):
+        assert filename == temporary
+        temporary.write_bytes(b"partial video")
+        return writer
+
+    monkeypatch.setattr(imageio, "get_writer", get_writer)
+    with pytest.raises(RuntimeError, match="encoder failed"):
+        write_latents_mp4_atomic(
+            path, torch.zeros(1, 3, 16, 2, 2), vae, timings={}
+        )
+    assert vae.closed and writer.closed
+    assert not path.exists() and not temporary.exists()
 
 
 def test_temporary_video_symlink_is_never_followed(tmp_path):

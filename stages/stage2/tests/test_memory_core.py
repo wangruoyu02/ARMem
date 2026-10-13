@@ -8,7 +8,7 @@ from wan.modules.causal_model import (
     CausalWanSelfAttention,
     _checkpoint_with_flattened_inputs,
 )
-from wan.modules.memory import MemoryConfig, WanMemoryInterface
+from common.wan.memory import MemoryConfig, WanMemoryInterface
 
 
 def _attention(local=9, sink=3):

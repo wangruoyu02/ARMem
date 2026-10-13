@@ -59,13 +59,41 @@ def flash_attention(
     """
     half_dtypes = (torch.float16, torch.bfloat16)
     assert dtype in half_dtypes
-    assert q.device.type == 'cuda' and q.size(-1) <= 256
+    assert q.is_cuda and q.size(-1) <= 256
 
     # params
     b, lq, lk, out_dtype = q.size(0), q.size(1), k.size(1), q.dtype
 
     def half(x):
         return x if x.dtype in half_dtypes else x.to(dtype)
+
+    use_fa3 = (version is None or version == 3) and FLASH_ATTN_3_AVAILABLE
+    if version == 3 and not FLASH_ATTN_3_AVAILABLE:
+        warnings.warn(
+            'Flash attention 3 is not available, use flash attention 2 instead.'
+        )
+
+    # Inference chunks have uniform lengths within the batch. The dense FA2
+    # API accepts different Q/K lengths without constructing cumulative-length
+    # tensors and copying them to CUDA for every layer. Keep training, ragged
+    # inputs, and FA3 on their existing kernels.
+    if (torch.is_inference_mode_enabled() and q_lens is None and k_lens is None
+            and not use_fa3):
+        assert FLASH_ATTN_2_AVAILABLE
+        v = half(v)
+        q, k = half(q).to(v.dtype), half(k).to(v.dtype)
+        if q_scale is not None:
+            q = q * q_scale
+        return flash_attn.flash_attn_func(
+            q=q,
+            k=k,
+            v=v,
+            dropout_p=dropout_p,
+            softmax_scale=softmax_scale,
+            causal=causal,
+            window_size=window_size,
+            deterministic=deterministic,
+        ).type(out_dtype)
 
     # preprocess query
     if q_lens is None:
@@ -93,13 +121,8 @@ def flash_attention(
     if q_scale is not None:
         q = q * q_scale
 
-    if version is not None and version == 3 and not FLASH_ATTN_3_AVAILABLE:
-        warnings.warn(
-            'Flash attention 3 is not available, use flash attention 2 instead.'
-        )
-
     # apply attention
-    if (version is None or version == 3) and FLASH_ATTN_3_AVAILABLE:
+    if use_fa3:
         # Note: dropout_p, window_size are not supported in FA3 now.
         x = flash_attn_interface.flash_attn_varlen_func(
             q=q,

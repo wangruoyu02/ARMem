@@ -577,20 +577,16 @@ class WanVAE_(nn.Module):
             z = z / scale[1] + scale[0]
         iter_ = z.shape[2]
         x = self.conv2(z)
+        outputs = []
         for i in range(iter_):
             self._conv_idx = [0]
-            if i == 0:
-                out = self.decoder(
-                    x[:, :, i:i + 1, :, :],
-                    feat_cache=self._feat_map,
-                    feat_idx=self._conv_idx)
-            else:
-                out_ = self.decoder(
-                    x[:, :, i:i + 1, :, :],
-                    feat_cache=self._feat_map,
-                    feat_idx=self._conv_idx)
-                out = torch.cat([out, out_], 2)
-        return out
+            outputs.append(self.decoder(
+                x[:, :, i:i + 1, :, :],
+                feat_cache=self._feat_map,
+                feat_idx=self._conv_idx))
+        # Preserve the per-latent causal computation, but copy the decoded
+        # frames only once instead of rebuilding an ever-growing tensor.
+        return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=2)
 
     def sample(self, imgs, deterministic=False):
         mu, log_var = self.encode(imgs)

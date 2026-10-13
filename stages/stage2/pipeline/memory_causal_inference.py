@@ -68,8 +68,10 @@ class MemoryCausalInferencePipeline(torch.nn.Module):
         """
         use_relative = frames > self.rope_horizon
         model = self.generator.model
+        model.inference_metadata_on_cpu = True
         for block in model.blocks:
             attention = block.self_attn
+            attention.inference_metadata_on_cpu = True
             attention.kv_rope_relative = use_relative
             attention.kv_cache_train_frames = self.rope_horizon
             attention.kv_cache_max_frames = self.rope_horizon
@@ -104,6 +106,7 @@ class MemoryCausalInferencePipeline(torch.nn.Module):
         read_cache,
         write_cache,
         start_frame: int,
+        crossattn_cache=None,
     ) -> torch.Tensor:
         """Denoise memory from a fixed clean first chunk.
 
@@ -128,6 +131,7 @@ class MemoryCausalInferencePipeline(torch.nn.Module):
                 write_cache=write_cache,
                 current_start=start_frame,
                 update_cache=False,
+                crossattn_cache=crossattn_cache,
             )
             memory_x0 = result["memory_x0"]
             if memory_x0 is None:
@@ -188,6 +192,9 @@ class MemoryCausalInferencePipeline(torch.nn.Module):
         memory = self.generator.initial_memory(batch, noise.device, noise.dtype)
         read_cache = [None for _ in range(self.num_layers)]
         write_cache = [None for _ in range(self.num_layers)]
+        # Text is fixed throughout this video. A fresh cache per inference call
+        # prevents one prompt's projected keys/values leaking into the next.
+        crossattn_cache = [{"is_init": False} for _ in range(self.num_layers)]
         blocks = [] if initial_latent is None else [initial_latent]
 
         if initial_latent is not None:
@@ -202,6 +209,7 @@ class MemoryCausalInferencePipeline(torch.nn.Module):
                 write_cache=write_cache,
                 current_start=0,
                 update_cache=True,
+                crossattn_cache=crossattn_cache,
             )
             read_cache, write_cache = anchor["read_cache"], anchor["write_cache"]
 
@@ -223,6 +231,7 @@ class MemoryCausalInferencePipeline(torch.nn.Module):
                     write_cache=write_cache,
                     current_start=current_start,
                     update_cache=False,
+                    crossattn_cache=crossattn_cache,
                 )
                 video_x0, memory_x0 = result["pred_x0"], result["memory_x0"]
                 if step_index + 1 < len(self.steps):
@@ -250,21 +259,26 @@ class MemoryCausalInferencePipeline(torch.nn.Module):
                     read_cache=read_cache,
                     write_cache=write_cache,
                     start_frame=current_start,
+                    crossattn_cache=crossattn_cache,
                 )
 
-            context_t = self._timestep(self.context_noise, batch, self.block_size, noise.device)
-            cached = self.generator.memory_chunk(
-                noisy_image_or_video=self._context_video(video_x0, context_t),
-                conditional_dict=conditional,
-                timestep=context_t,
-                memory_hist=memory_in,
-                memory_live=None,
-                read_cache=read_cache,
-                write_cache=write_cache,
-                current_start=current_start,
-                update_cache=True,
-            )
-            read_cache, write_cache = cached["read_cache"], cached["write_cache"]
+            # With clean context, the final cache update has no consumer and
+            # consumes no randomness. Earlier updates retain the exact policy.
+            if start + self.block_size < frames or self.context_noise != 0:
+                context_t = self._timestep(self.context_noise, batch, self.block_size, noise.device)
+                cached = self.generator.memory_chunk(
+                    noisy_image_or_video=self._context_video(video_x0, context_t),
+                    conditional_dict=conditional,
+                    timestep=context_t,
+                    memory_hist=memory_in,
+                    memory_live=None,
+                    read_cache=read_cache,
+                    write_cache=write_cache,
+                    current_start=current_start,
+                    update_cache=True,
+                    crossattn_cache=crossattn_cache,
+                )
+                read_cache, write_cache = cached["read_cache"], cached["write_cache"]
             # Chunk 0 committed through the clean bootstrap above.  Every later
             # chunk commits its ordinary recurrent writer output.
             if block_index > 0:

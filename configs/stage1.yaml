@@ -1,87 +1,16 @@
-# ARMem Stage 1: short-horizon DMD with paired memory readout.
-# Launch with scripts/train_stage1.sh.
+# Short-stage overrides: 21-latent SGF-DMD plus independent paired readout.
+# Block 0 provisional memory is discarded; block 1 first commits.
+# All shared settings are inherited from default.yaml.
 
-trainer: memory_score_distillation
-distribution_loss: dmd
-causal: true
-# Legacy switch: true forces every ordinary DMD/critic batch to I2V.  The
-# probability schedule below is preferred for mixed T2V/I2V training.
-i2v: false
-memory_enabled: true
-
-# --- Wan model roots ---
-generator_model_path: ${oc.env:WAN_1_3B_PATH,models/Wan2.1-T2V-1.3B}
 fake_model_path: ${oc.env:WAN_1_3B_PATH,models/Wan2.1-T2V-1.3B}
-real_model_path: ${oc.env:TEACHER_MODEL_PATH,models/Wan2.1-T2V-14B}
 shared_model_path: ${oc.env:WAN_1_3B_PATH,models/Wan2.1-T2V-1.3B}
-real_name: Wan2.1-T2V-14B
-fake_name: Wan2.1-T2V-1.3B
-model_kwargs:
-  model_name: Wan2.1-T2V-1.3B
-  timestep_shift: 5.0
-  local_attn_size: 9       # recent 6 + current 3
-  sink_size: 3
-
-# Accepted parent initializers: ode_init.pt, causal_ode.pt, causal_cd.pt.
 generator_ckpt: ${oc.env:GENERATOR_CKPT,checkpoints/ode_init.pt}
 generator_weights: ${oc.env:GENERATOR_WEIGHTS,auto}
 critic_ckpt: ${oc.env:CRITIC_CKPT,''}
 require_critic_ckpt: false
-
-# --- Native Wan chunking / SGF replay ---
-# Total latent frames: T2V 3+3+...; paired readout/I2V (clean frame0+2)+3+...
-# Frame0 is cached at t=0 in isolation and excluded from all target losses.
-image_or_video_shape: [1, 21, 16, 60, 104]
-num_training_frames: 21
-num_frame_per_block: 3
-independent_first_frame: false
-# Ordinary DMD remains T2V by default: ConsisID is used by the paired readout
-# auxiliary only. Set FIRST_FRAME_CONDITIONING_P>0 when a suitable Wan I2V
-# prompt/first-frame cache should also train generator DMD and critic.
 first_frame_conditioning_p: ${oc.decode:${oc.env:FIRST_FRAME_CONDITIONING_P,0.0}}
 i2v_warmup_steps: ${oc.decode:${oc.env:I2V_WARMUP_STEPS,0}}
 i2v_score_mode: clean_anchor_global_t
-same_step_across_blocks: true
-grad_mode: self_gradient_forcing
-per_rank_exit_step: false
-self_gradient_forcing_match_context: true
-self_gradient_forcing_cache_mode: exit
-sgf_replay_mode: full
-sgf_truncate_blocks: 0
-context_noise: 0
-last_step_only: false
-# Absolute RoPE within the 21-frame train window; top-aligned relative RoPE
-# is enabled automatically only when inference extends beyond this horizon.
-relative_rope_horizon_frames: 21
-
-# --- Abstract state / dual query branches ---
-num_memory_tokens: 16
-memory_dim: 512
-memory_lora_rank: 32
-memory_lora_alpha: 32.0
-memory_lora_dropout: 0.0
-# Contract: block 0 provisional write is discarded; block 1 first commits.
-# Current video reads clean M_hist, never same-step noisy M_live.
-
-# --- Four-step student trajectory and DMD scores ---
-denoising_step_list: [1000, 750, 500, 250]
-denoising_step_list_first_chunk: null
-warp_denoising_step: true
-num_train_timestep: 1000
-timestep_shift: 5.0
-ts_schedule: false
-ts_schedule_max: false
-min_score_timestep: 0
-real_guidance_scale: 3.0
-fake_guidance_scale: 0.0
-denoising_loss_type: flow
-negative_prompt: '色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走'
-
-# --- Optional identity probe ---
-# Existing LTX/ConsisID caches are 128-channel and intentionally rejected.
-# Wan caches contain a paired [16,1,H,W] clean first frame, so both ordinary
-# I2V sampling and the auxiliary readout rollout condition on the same person.
-# Independent ConsisID auxiliary update. It never invokes real/fake scores.
 readout_enabled: ${oc.decode:${oc.env:READOUT_ENABLED,true}}
 i2v_layout: replace_frame0_in_chunk0
 allow_legacy_wan_readout_cache: false
@@ -97,56 +26,14 @@ readout_loss_target: velocity
 readout_min_sigma: 0.65
 readout_max_sigma: 0.95
 readout_weight_decay: 0.0
-
-# --- Optimisation ---
-train_mode: ${oc.env:TRAIN_MODE,full}  # full | lora (READ/WRITE+memory only)
-mixed_precision: true
-gradient_checkpointing: true
-batch_size: 1
 gradient_accumulation_steps: ${oc.decode:${oc.env:GRADIENT_ACCUMULATION_STEPS,1}}
 lr: 2.0e-6
 base_lr: 2.0e-6
 lora_lr: 1.0e-5
 memory_lr: 1.0e-5
 critic_lr: 4.0e-7
-beta1: 0.0
-beta2: 0.999
-beta1_critic: 0.0
-beta2_critic: 0.999
-weight_decay: 0.01
-max_grad_norm_generator: 1.0
-max_grad_norm_critic: 1.0
-dfake_gen_update_ratio: 5
-# Exact LTX v011 cadence is 0: generator also updates at global step 0.
-# Set this to 1 to reproduce the upstream Wan SGF critic-only first step.
 critic_warmup_steps: ${oc.decode:${oc.env:CRITIC_WARMUP_STEPS,0}}
-max_steps: ${oc.decode:${oc.env:MAX_STEPS,2000}}
-
-# --- Data / distributed / checkpoint ---
-data_path: ${oc.env:DATA_PATH,data/train_prompts.txt}
-num_workers: 4
-model_init_seed: 42
-seed: 42
-sharding_strategy: hybrid_full
-generator_fsdp_wrap_strategy: transformer
-real_score_fsdp_wrap_strategy: transformer
-fake_score_fsdp_wrap_strategy: transformer
-text_encoder_fsdp_wrap_strategy: size
-text_encoder_cpu_offload: false
 load_vae: false
 output_path: ${oc.env:LOGDIR,outputs/stage1}
-log_iters: 20
-save_iters: 100
 save_critic: ${oc.decode:${oc.env:SAVE_CRITIC,true}}
-critic_save_start_step: 0
-no_save: false
-gc_interval: 100
-# Self-Forcing defaults. The decay ticks once per generator macro-step, not on
-# the four intervening critic-only global steps.
-ema_weight: ${oc.decode:${oc.env:EMA_WEIGHT,0.99}}
 ema_start_step: ${oc.decode:${oc.env:EMA_START_STEP,200}}
-
-# Kept for compatibility with shared CLI/default config.
-disable_wandb: true
-no_visualize: true
-load_raw_video: false

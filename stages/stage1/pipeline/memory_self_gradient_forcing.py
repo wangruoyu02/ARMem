@@ -31,7 +31,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import torch
 import torch.distributed as dist
 
-from utils.scheduler import SchedulerInterface
+from common.utils.scheduler import SchedulerInterface
 
 
 @dataclass

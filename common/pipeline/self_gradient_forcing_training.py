@@ -3,7 +3,7 @@ from typing import List, Optional
 import torch
 import torch.distributed as dist
 
-from utils.scheduler import SchedulerInterface
+from common.utils.scheduler import SchedulerInterface
 from utils.wan_wrapper import WanDiffusionWrapper
 
 

@@ -13,8 +13,8 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 mkdir -p "${TMPDIR}"
 for stage in stage1 stage2; do
-    export PYTHONPATH="${ARMEM_ROOT}/stages/${stage}:${ARMEM_ROOT}:${ARMEM_ROOT}/.local/testdeps"
+    export PYTHONPATH="${ARMEM_ROOT}/stages/${stage}:${ARMEM_ROOT}"
     "${PYTHON_BIN}" -m pytest "${ARMEM_ROOT}/stages/${stage}/tests" -q -p no:cacheprovider --basetemp="${ARMEM_ROOT}/.cache/pytest-${stage}" "$@"
 done
-export PYTHONPATH="${ARMEM_ROOT}:${ARMEM_ROOT}/stages/stage2:${ARMEM_ROOT}/.local/testdeps"
+export PYTHONPATH="${ARMEM_ROOT}:${ARMEM_ROOT}/stages/stage2"
 "${PYTHON_BIN}" -m pytest "${ARMEM_ROOT}/tests" -q -p no:cacheprovider --basetemp="${ARMEM_ROOT}/.cache/pytest-launch" "$@"

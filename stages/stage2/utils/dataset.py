@@ -1,4 +1,4 @@
-from utils.lmdb_ import get_array_shape_from_lmdb, retrieve_row_from_lmdb
+from common.utils.lmdb_ import get_array_shape_from_lmdb, retrieve_row_from_lmdb
 from torch.utils.data import Dataset
 from torch.nn.utils.rnn import pad_sequence
 import numpy as np
