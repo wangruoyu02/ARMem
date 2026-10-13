@@ -1,6 +1,6 @@
 <h1 align="center">ARMEM: AUTOREGRESSIVE LATENT MEMORY FOR<br>STREAMING VIDEO GENERATION</h1>
 
-<p align="center"><strong>Paper</strong> · <strong>Website</strong> · <strong>Models</strong></p>
+<p align="center"><strong>Paper</strong> · <strong>Models</strong></p>
 
 ## Installation
 
