@@ -1,6 +1,25 @@
-<h1 align="center">ARMEM: AUTOREGRESSIVE LATENT MEMORY FOR<br>STREAMING VIDEO GENERATION</h1>
+<h1 align="center">ARMem</h1>
 
-<p align="center"><strong>Paper</strong> · <strong>Models</strong></p>
+<p align="center">Official repository for <em>"ARMem: Autoregressive Latent Memory for Streaming Video Generation"</em>.</p>
+
+<p align="center">
+  <a href="#paper" id="paper"><img src="https://img.shields.io/badge/arXiv-Paper-b31b1b.svg?style=for-the-badge" alt="Paper"></a>
+  <a href="https://huggingface.co/wry43/ARMem"><img src="https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-Model-yellow.svg?style=for-the-badge" alt="Hugging Face Model"></a>
+</p>
+
+<p align="center">
+  <img src="assets/armem_figure1.png" alt="Figure 1: ARMem video generation examples, including a 240-second autoregressive rollout and 5- and 30-second text-to-video and image-to-video results" width="100%">
+</p>
+
+ARMem enables short- and long-horizon text-to-video and image-to-video generation through:
+
+- **Recurrent memory across chunks** — a compact latent state is updated as video is generated and passed forward to condition future chunks, supporting long-horizon generation.
+
+- **Specialized write and read pathways** — dual LoRA adapters specialize how the model writes information into memory and reads it back, separating memory updates from memory use.
+
+- **Readout task supervision** — paired memory readout trains the memory to preserve information that can be decoded into the corresponding video content, giving the recurrent state a direct, task-oriented learning signal.
+
+  
 
 ## Installation
 
